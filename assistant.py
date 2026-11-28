@@ -25,7 +25,7 @@ GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:ge
 # Fast Flash-class model. Override with GEMINI_MODEL in .env if you want another one.
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
 # Used automatically (in this order) only if the model above is not available for your key.
-GEMINI_FALLBACK_MODELS = ["gemini-3.5-flash", "gemini-2.5-flash"]
+GEMINI_FALLBACK_MODELS = ["gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash"]
 _working_model = None  # remembers which model answered, so fallbacks are tried only once
 
 EXAMPLE_QUESTIONS = [
@@ -146,7 +146,7 @@ def _gemini_text(data):
 
 
 _MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models"
-_SKIP_WORDS = ("lite", "image", "tts", "live", "audio", "embedding", "robotics", "computer", "native", "learnlm")
+_SKIP_WORDS = ("lite", "image", "tts", "live", "audio", "embedding", "robotics", "computer", "native", "learnlm", "omni")
 
 
 def _discover_models(key):
@@ -171,6 +171,17 @@ def _discover_models(key):
         return []
 
 
+def _retry_seconds(response):
+    """How many seconds Google says to wait after a 429 (0 if unknown)."""
+    try:
+        for d in response.json().get("error", {}).get("details", []):
+            if "retryDelay" in d:
+                return int(float(str(d["retryDelay"]).rstrip("s")))
+    except Exception:
+        pass
+    return 0
+
+
 def _quota_hint(response):
     """Short human-readable reason from Google's 429 reply (which limit was hit, how long to wait)."""
     try:
@@ -193,6 +204,7 @@ def call_gemini(system_text, user_text, max_tokens=1500):
     configured = os.getenv("GEMINI_MODEL", GEMINI_MODEL)
     queue = [m for m in dict.fromkeys([_working_model, configured, *GEMINI_FALLBACK_MODELS]) if m]
     tried, errors, discovered, rate_limited = set(), [], False, False
+    max_wait = long_waits = 0
 
     while queue:
         model = queue.pop(0)
@@ -220,7 +232,14 @@ def call_gemini(system_text, user_text, max_tokens=1500):
             code = response.status_code
             if code == 429:  # quota is counted per model, so another model may still have room
                 rate_limited = True
+                wait = _retry_seconds(response)
+                max_wait = max(max_wait, wait)
                 errors.append(f"{model}: rate limit {_quota_hint(response)}")
+                if wait > 3600:  # a wait of hours means the DAILY quota is gone
+                    long_waits += 1
+                    if long_waits >= 2:  # stop early instead of trying every model
+                        queue.clear()
+                        discovered = True
                 code = None
             if code in (401, 403):
                 raise RuntimeError("Google rejected the API key. Check GEMINI_API_KEY in the .env file / app secrets "
@@ -242,9 +261,12 @@ def call_gemini(system_text, user_text, max_tokens=1500):
                 errors.append("model list could not be fetched")
 
     if rate_limited:
-        raise RuntimeError("The AI service is rate-limited (Google free-tier quota). Wait a minute and try again; "
-                           "if it keeps happening the daily quota is used up (it resets daily, or enable billing "
-                           "in Google AI Studio). Details: " + " | ".join(errors))
+        if max_wait > 3600:
+            raise RuntimeError(f"The Gemini daily free quota is used up; it resets in about {max_wait / 3600:.0f} hours. "
+                               "To keep using it now, enable billing in Google AI Studio. "
+                               "Details: " + " | ".join(errors))
+        raise RuntimeError("The AI service is rate-limited (Google quota). Wait a minute and try again. "
+                           "Details: " + " | ".join(errors))
     raise RuntimeError("No Gemini model could be used. " + " | ".join(errors))
 
 

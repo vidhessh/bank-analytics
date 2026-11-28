@@ -171,6 +171,17 @@ def _discover_models(key):
         return []
 
 
+def _quota_hint(response):
+    """Short human-readable reason from Google's 429 reply (which limit was hit, how long to wait)."""
+    try:
+        err = response.json().get("error", {})
+        msg = err.get("message", "").split("\n")[0][:160]
+        delay = next((d.get("retryDelay") for d in err.get("details", []) if "retryDelay" in d), "")
+        return f"({msg}{'; retry in ' + delay if delay else ''})"
+    except Exception:
+        return ""
+
+
 def call_gemini(system_text, user_text, max_tokens=1500):
     """Send one request to Google Gemini and return the text of the answer."""
     global _working_model
@@ -181,7 +192,7 @@ def call_gemini(system_text, user_text, max_tokens=1500):
 
     configured = os.getenv("GEMINI_MODEL", GEMINI_MODEL)
     queue = [m for m in dict.fromkeys([_working_model, configured, *GEMINI_FALLBACK_MODELS]) if m]
-    tried, errors, discovered = set(), [], False
+    tried, errors, discovered, rate_limited = set(), [], False, False
 
     while queue:
         model = queue.pop(0)
@@ -207,12 +218,16 @@ def call_gemini(system_text, user_text, max_tokens=1500):
             errors.append(f"{model}: {type(e).__name__}")
         else:
             code = response.status_code
-            if code == 429:
-                raise RuntimeError("The AI service is busy (rate limit). Please wait a minute and try again.")
+            if code == 429:  # quota is counted per model, so another model may still have room
+                rate_limited = True
+                errors.append(f"{model}: rate limit {_quota_hint(response)}")
+                code = None
             if code in (401, 403):
                 raise RuntimeError("Google rejected the API key. Check GEMINI_API_KEY in the .env file / app secrets "
                                    "and that the Gemini API is enabled for it. Details: " + response.text[:200])
-            if code in (404, 500, 502, 503, 504):  # unavailable or overloaded: try the next model
+            if code is None:
+                pass
+            elif code in (404, 500, 502, 503, 504):  # unavailable or overloaded: try the next model
                 errors.append(f"{model}: HTTP {code} {response.text[:120]!r}")
             else:
                 response.raise_for_status()
@@ -226,6 +241,10 @@ def call_gemini(system_text, user_text, max_tokens=1500):
             if not queue:
                 errors.append("model list could not be fetched")
 
+    if rate_limited:
+        raise RuntimeError("The AI service is rate-limited (Google free-tier quota). Wait a minute and try again; "
+                           "if it keeps happening the daily quota is used up (it resets daily, or enable billing "
+                           "in Google AI Studio). Details: " + " | ".join(errors))
     raise RuntimeError("No Gemini model could be used. " + " | ".join(errors))
 
 

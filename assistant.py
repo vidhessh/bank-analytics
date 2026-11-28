@@ -145,6 +145,32 @@ def _gemini_text(data):
     return text
 
 
+_MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models"
+_SKIP_WORDS = ("lite", "image", "tts", "live", "audio", "embedding", "robotics", "computer", "native", "learnlm")
+
+
+def _discover_models(key):
+    """Ask Google which models this key can use; return Flash models for text, newest stable first."""
+    try:
+        r = _session.get(_MODELS_URL, headers={"x-goog-api-key": key}, params={"pageSize": 200}, timeout=(10, 20))
+        if r.status_code != 200:
+            return []
+        found = []
+        for m in r.json().get("models", []):
+            name = m.get("name", "").replace("models/", "", 1)
+            if "generateContent" not in m.get("supportedGenerationMethods", []):
+                continue
+            if "flash" not in name or any(w in name for w in _SKIP_WORDS):
+                continue
+            match = re.search(r"gemini-(\d+(?:\.\d+)?)-flash", name)
+            version = float(match.group(1)) if match else 0.0
+            stable = not any(w in name for w in ("preview", "exp", "thinking"))
+            found.append((stable, version, name))
+        return [name for _, _, name in sorted(found, reverse=True)]
+    except Exception:
+        return []
+
+
 def call_gemini(system_text, user_text, max_tokens=1500):
     """Send one request to Google Gemini and return the text of the answer."""
     global _working_model
@@ -154,10 +180,14 @@ def call_gemini(system_text, user_text, max_tokens=1500):
         raise RuntimeError("GEMINI_API_KEY is missing. Add it to the project-root .env file.")
 
     configured = os.getenv("GEMINI_MODEL", GEMINI_MODEL)
-    models = [m for m in dict.fromkeys([_working_model, configured, *GEMINI_FALLBACK_MODELS]) if m]
-    last_error = ""
+    queue = [m for m in dict.fromkeys([_working_model, configured, *GEMINI_FALLBACK_MODELS]) if m]
+    tried, errors, discovered = set(), [], False
 
-    for model in models:
+    while queue:
+        model = queue.pop(0)
+        if model in tried:
+            continue
+        tried.add(model)
         payload = {
             "systemInstruction": {"parts": [{"text": system_text}]},
             "contents": [{"role": "user", "parts": [{"text": user_text}]}],
@@ -173,24 +203,30 @@ def call_gemini(system_text, user_text, max_tokens=1500):
             if response.status_code == 400 and "thinking" in response.text.lower() and "thinkingConfig" in payload["generationConfig"]:
                 payload["generationConfig"].pop("thinkingConfig")  # this model does not accept the setting
                 response = _post_gemini(model, key, payload)
-        except requests.exceptions.RequestException as e:  # timeout / network problem: try the next model
-            last_error = f"model {model}: {type(e).__name__}"
-            continue
+        except requests.exceptions.RequestException as e:  # timeout / network problem
+            errors.append(f"{model}: {type(e).__name__}")
+        else:
+            code = response.status_code
+            if code == 429:
+                raise RuntimeError("The AI service is busy (rate limit). Please wait a minute and try again.")
+            if code in (401, 403):
+                raise RuntimeError("Google rejected the API key. Check GEMINI_API_KEY in the .env file / app secrets "
+                                   "and that the Gemini API is enabled for it. Details: " + response.text[:200])
+            if code in (404, 500, 502, 503, 504):  # unavailable or overloaded: try the next model
+                errors.append(f"{model}: HTTP {code} {response.text[:120]!r}")
+            else:
+                response.raise_for_status()
+                text = _gemini_text(response.json())
+                _working_model = model
+                return text
 
-        if response.status_code in (404, 500, 502, 503, 504):  # unavailable or overloaded: try the next model
-            last_error = f"model {model} unavailable (HTTP {response.status_code})"
-            continue
-        if response.status_code == 429:
-            raise RuntimeError("The AI service is busy (rate limit). Please wait a minute and try again.")
-        if response.status_code in (401, 403):
-            raise RuntimeError("Google rejected the API key. Check GEMINI_API_KEY in the .env file "
-                               "and that the Gemini API is enabled for it.")
-        response.raise_for_status()
-        text = _gemini_text(response.json())
-        _working_model = model
-        return text
+        if not queue and not discovered:  # nothing left: ask Google which models this key can really use
+            discovered = True
+            queue = [m for m in _discover_models(key) if m not in tried][:4]
+            if not queue:
+                errors.append("model list could not be fetched")
 
-    raise RuntimeError(f"No Gemini model could be used ({last_error}). Set GEMINI_MODEL in .env to a model your key can access.")
+    raise RuntimeError("No Gemini model could be used. " + " | ".join(errors))
 
 
 def clean_sql(text):

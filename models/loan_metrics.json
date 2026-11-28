@@ -1,0 +1,36 @@
+{
+  "model": "Random forest",
+  "roc_auc": 0.894,
+  "avg_precision": 0.639,
+  "bad_loan_rate": 0.111,
+  "test_loans": 205,
+  "test_bad_loans": 23,
+  "low_limit": 0.15,
+  "high_limit": 0.4,
+  "tiers": {
+    "Low": {
+      "loans": 123,
+      "bad_rate": 0.016
+    },
+    "Medium": {
+      "loans": 54,
+      "bad_rate": 0.148
+    },
+    "High": {
+      "loans": 28,
+      "bad_rate": 0.464
+    }
+  },
+  "top_features": {
+    "min_balance_6m": 0.269,
+    "balance_before_loan": 0.11,
+    "avg_balance_6m": 0.062,
+    "payments": 0.055,
+    "payment_to_salary": 0.048,
+    "payment_to_income": 0.042,
+    "account_age_days": 0.041,
+    "n_negative_balance_6m": 0.04,
+    "n_trans_6m": 0.037,
+    "amount": 0.036
+  }
+}

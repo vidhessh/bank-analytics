@@ -1,0 +1,11 @@
+.env
+.env.*
+!.env.example
+api.tx
+*.dump
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+data/
+.DS_Store

@@ -1,0 +1,13 @@
+{
+  "forecast_month": "2026-01-01",
+  "forecast": 181426006,
+  "low": 155290430,
+  "high": 207561581,
+  "accounts_assumed": 4500,
+  "backtest_year": 2025,
+  "train_start": "2021-01-01",
+  "train_end": "2024-12-01",
+  "backtest_mape_pct": 6.2,
+  "backtest_mae": 10403400,
+  "backtest_rmse": 13334477
+}
